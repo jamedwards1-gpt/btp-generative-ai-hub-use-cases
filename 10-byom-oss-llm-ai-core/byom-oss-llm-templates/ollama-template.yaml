@@ -9,7 +9,7 @@ metadata:
     executables.ai.sap.com/name: "ollama"
   labels:
     scenarios.ai.sap.com/id: "ollama"
-    ai.sap.com/version: "0.0.1"
+    ai.sap.com/version: "0.0.2"
 spec:
   inputs:
     parameters:
@@ -32,13 +32,21 @@ spec:
         ai.sap.com/resourcePlan: "{{inputs.parameters.resourcePlan}}"
     spec: |
       predictor:
-        imagePullSecrets:
-        - name: <YOUR_DOCKER_SECRET>
         minReplicas: 1
         maxReplicas: 1
         containers:
         - name: kserve-container
-          image: docker.io/<YOUR_DOCKER_USER>/ollama:ai-core
+          image: docker.io/ollama/ollama:0.40.21
+          command: ["/bin/sh", "-c"]
+          args:
+            - ollama serve & sleep 5 && ollama pull "{{inputs.parameters.modelName}}" && wait
+          env:
+            - name: OLLAMA_HOST
+              value: "0.0.0.0:8080"
+            - name: OLLAMA_MODELS
+              value: "/tmp/ollama/models"
+            - name: HOME
+              value: "/tmp"
           ports:
             - containerPort: 8080
               protocol: TCP
