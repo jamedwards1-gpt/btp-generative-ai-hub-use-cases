@@ -1,0 +1,56 @@
+apiVersion: ai.sap.com/v1alpha1
+kind: ServingTemplate
+metadata:
+  name: ollama-latest
+  annotations:
+    scenarios.ai.sap.com/description: "Ollama server with a selectable image version (for newly released models)"
+    scenarios.ai.sap.com/name: "ollama-latest"
+    executables.ai.sap.com/description: "Ollama server with a selectable image version"
+    executables.ai.sap.com/name: "ollama-latest"
+  labels:
+    scenarios.ai.sap.com/id: "ollama-latest"
+    ai.sap.com/version: "0.0.1"
+spec:
+  inputs:
+    parameters:
+      - name: modelName
+        default: "muse-glimmer-1.5:30b"
+        type: string
+        description: "Ollama model tag to pull at start"
+      - name: ollamaVersion
+        default: "0.40.25"
+        type: string
+        description: "ollama/ollama image tag"
+      - name: resourcePlan
+        type: "string"
+        default: "infer.s"
+        description: "Resource Plan of SAP AI Core. Supported: infer.s, infer.m, infer.l"
+  template:
+    apiVersion: "serving.kserve.io/v1beta1"
+    metadata:
+      annotations: |
+        autoscaling.knative.dev/metric: concurrency
+        autoscaling.knative.dev/target: 1
+        autoscaling.knative.dev/targetBurstCapacity: 0
+      labels: |
+        ai.sap.com/resourcePlan: "{{inputs.parameters.resourcePlan}}"
+    spec: |
+      predictor:
+        minReplicas: 1
+        maxReplicas: 1
+        containers:
+        - name: kserve-container
+          image: docker.io/ollama/ollama:{{inputs.parameters.ollamaVersion}}
+          command: ["/bin/sh", "-c"]
+          args:
+            - ollama serve & sleep 5 && ollama pull "{{inputs.parameters.modelName}}" && wait
+          env:
+            - name: OLLAMA_HOST
+              value: "0.0.0.0:8080"
+            - name: OLLAMA_MODELS
+              value: "/tmp/ollama/models"
+            - name: HOME
+              value: "/tmp"
+          ports:
+            - containerPort: 8080
+              protocol: TCP
