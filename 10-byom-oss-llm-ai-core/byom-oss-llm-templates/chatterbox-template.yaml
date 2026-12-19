@@ -1,0 +1,77 @@
+apiVersion: ai.sap.com/v1alpha1
+kind: ServingTemplate
+metadata:
+  name: chatterbox-tts
+  annotations:
+    scenarios.ai.sap.com/description: "Chatterbox-TTS-Server (MIT) on SAP AI Core - OpenAI-compatible /v1/audio/speech"
+    scenarios.ai.sap.com/name: "chatterbox-tts"
+    executables.ai.sap.com/description: "Chatterbox TTS server, Turbo model, installed at container start on a public PyTorch image"
+    executables.ai.sap.com/name: "chatterbox-tts"
+  labels:
+    scenarios.ai.sap.com/id: "chatterbox-tts"
+    ai.sap.com/version: "0.0.1"
+spec:
+  inputs:
+    parameters:
+      - name: modelRepo
+        default: "chatterbox-turbo"
+        type: string
+        description: "Chatterbox model alias: chatterbox-turbo, chatterbox or chatterbox-multilingual"
+      - name: serverRef
+        default: "main"
+        type: string
+        description: "Git branch or tag of devnen/Chatterbox-TTS-Server to install"
+      - name: resourcePlan
+        type: "string"
+        default: "infer.s"
+        description: "Resource Plan of SAP AI Core. Supported: infer.s, infer.m, infer.l"
+  template:
+    apiVersion: "serving.kserve.io/v1beta1"
+    metadata:
+      annotations: |
+        autoscaling.knative.dev/metric: concurrency
+        autoscaling.knative.dev/target: 1
+        autoscaling.knative.dev/targetBurstCapacity: 0
+      labels: |
+        ai.sap.com/resourcePlan: "{{inputs.parameters.resourcePlan}}"
+    spec: |
+      predictor:
+        minReplicas: 1
+        maxReplicas: 1
+        containers:
+        - name: kserve-container
+          image: docker.io/pytorch/pytorch:2.5.1-cuda12.1-cudnn9-runtime
+          command: ["/bin/bash", "-c"]
+          args:
+            - |
+              set -euo pipefail
+              mkdir -p /tmp/app && cd /tmp/app
+              echo "[boot] downloading server source"
+              python -c "import io,sys,tarfile,urllib.request as u; tarfile.open(fileobj=io.BytesIO(u.urlopen(sys.argv[1]).read())).extractall('.')" "https://codeload.github.com/devnen/Chatterbox-TTS-Server/tar.gz/{{inputs.parameters.serverRef}}"
+              cd Chatterbox-TTS-Server-*
+              echo "[boot] installing dependencies (keeping the image's torch)"
+              grep -v -E '^(torch|torchvision|torchaudio)==' requirements-nvidia.txt > /tmp/req.txt
+              pip install --no-cache-dir -r /tmp/req.txt
+              python -c "import torchaudio" || pip install --no-cache-dir torchaudio==2.5.1 --index-url https://download.pytorch.org/whl/cu121
+              pip install --no-cache-dir --no-deps https://codeload.github.com/devnen/chatterbox-v2/zip/refs/heads/master s3tokenizer==0.3.0 onnx==1.16.0
+              pip install --no-cache-dir "protobuf>=4.25.0"
+              echo "[boot] configuring: port 8080, model {{inputs.parameters.modelRepo}}"
+              sed -i -E 's/^([[:space:]]*port:)[[:space:]]*8004/\1 8080/' config.yaml
+              sed -i -E 's/^([[:space:]]*repo_id:).*/\1 {{inputs.parameters.modelRepo}}/' config.yaml
+              mkdir -p model_cache reference_audio outputs voices logs
+              echo "[boot] starting server"
+              exec python server.py
+          env:
+            - name: HOME
+              value: "/tmp"
+            - name: HF_HOME
+              value: "/tmp/hf_cache"
+            - name: HF_HUB_ENABLE_HF_TRANSFER
+              value: "1"
+            - name: PYTHONUNBUFFERED
+              value: "1"
+            - name: PIP_DISABLE_PIP_VERSION_CHECK
+              value: "1"
+          ports:
+            - containerPort: 8080
+              protocol: TCP
