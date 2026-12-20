@@ -9,7 +9,7 @@ metadata:
     executables.ai.sap.com/name: "ollama-latest"
   labels:
     scenarios.ai.sap.com/id: "ollama-latest"
-    ai.sap.com/version: "0.0.1"
+    ai.sap.com/version: "0.0.2"
 spec:
   inputs:
     parameters:
@@ -21,6 +21,10 @@ spec:
         default: "0.40.25"
         type: string
         description: "ollama/ollama image tag"
+      - name: contextLength
+        default: "8192"
+        type: string
+        description: "Context window Ollama allocates (OLLAMA_CONTEXT_LENGTH); large values can exhaust GPU memory"
       - name: resourcePlan
         type: "string"
         default: "infer.s"
@@ -51,6 +55,8 @@ spec:
               value: "/tmp/ollama/models"
             - name: HOME
               value: "/tmp"
+            - name: OLLAMA_CONTEXT_LENGTH
+              value: "{{inputs.parameters.contextLength}}"
           ports:
             - containerPort: 8080
               protocol: TCP
