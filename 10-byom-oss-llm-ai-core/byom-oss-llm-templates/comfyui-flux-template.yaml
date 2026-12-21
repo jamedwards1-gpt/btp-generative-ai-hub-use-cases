@@ -1,0 +1,155 @@
+apiVersion: ai.sap.com/v1alpha1
+kind: ServingTemplate
+metadata:
+  name: comfyui-flux
+  annotations:
+    scenarios.ai.sap.com/description: "ComfyUI (GPL-3.0) with FLUX.1 schnell GGUF (Apache-2.0) on SAP AI Core - still images for Atlas Radio videos"
+    scenarios.ai.sap.com/name: "comfyui-flux"
+    executables.ai.sap.com/description: "ComfyUI + ComfyUI-GGUF installed at container start on a public PyTorch image; models pulled from public Hugging Face repos"
+    executables.ai.sap.com/name: "comfyui-flux"
+  labels:
+    scenarios.ai.sap.com/id: "comfyui-flux"
+    ai.sap.com/version: "0.0.1"
+spec:
+  inputs:
+    parameters:
+      - name: comfyRef
+        default: "v0.3.60"
+        type: string
+        description: "ComfyUI git tag or branch (v0.3.60 still runs on torch 2.5.1)"
+      - name: ggufRef
+        default: "main"
+        type: string
+        description: "city96/ComfyUI-GGUF git ref"
+      - name: resourcePlan
+        type: "string"
+        default: "infer.s"
+        description: "Resource Plan of SAP AI Core. Supported: infer.s, infer.m, infer.l"
+  template:
+    apiVersion: "serving.kserve.io/v1beta1"
+    metadata:
+      annotations: |
+        autoscaling.knative.dev/metric: concurrency
+        autoscaling.knative.dev/target: 4
+        autoscaling.knative.dev/targetBurstCapacity: 0
+      labels: |
+        ai.sap.com/resourcePlan: "{{inputs.parameters.resourcePlan}}"
+    spec: |
+      predictor:
+        minReplicas: 1
+        maxReplicas: 1
+        containers:
+        - name: kserve-container
+          image: docker.io/pytorch/pytorch:2.5.1-cuda12.1-cudnn9-runtime
+          command: ["/bin/bash", "-c"]
+          args:
+            - |
+              set -uo pipefail
+              cat > /tmp/proxy.py <<'PY'
+              import http.server, socketserver, subprocess, urllib.request, urllib.error
+              UP = "http://127.0.0.1:8188"
+              class H(http.server.BaseHTTPRequestHandler):
+                  protocol_version = "HTTP/1.1"
+                  def _send(self, code, ct, data):
+                      self.send_response(code)
+                      self.send_header("Content-Type", ct)
+                      self.send_header("Content-Length", str(len(data)))
+                      self.end_headers()
+                      self.wfile.write(data)
+                  def _go(self):
+                      p = self.path
+                      if p.startswith("/v1"):
+                          p = p[3:] or "/"
+                      if p.startswith("/_boot"):
+                          try:
+                              data = open("/tmp/boot.log", "rb").read()[-30000:]
+                          except Exception as e:
+                              data = str(e).encode()
+                          return self._send(200, "text/plain", data)
+                      if p.startswith("/_gpu"):
+                          r = subprocess.run(["nvidia-smi"], capture_output=True)
+                          return self._send(200, "text/plain", r.stdout + r.stderr)
+                      n = int(self.headers.get("Content-Length") or 0)
+                      body = self.rfile.read(n) if n else None
+                      hdr = {}
+                      if self.headers.get("Content-Type"):
+                          hdr["Content-Type"] = self.headers.get("Content-Type")
+                      req = urllib.request.Request(UP + p, data=body, headers=hdr, method=self.command)
+                      try:
+                          r = urllib.request.urlopen(req, timeout=900)
+                          code, ct, data = r.status, r.headers.get("Content-Type", "application/octet-stream"), r.read()
+                      except urllib.error.HTTPError as e:
+                          code, ct, data = e.code, e.headers.get("Content-Type", "text/plain"), e.read()
+                      except Exception as e:
+                          code, ct, data = 503, "text/plain", ("ComfyUI not ready: %s" % e).encode()
+                      self._send(code, ct, data)
+                  do_GET = do_POST = do_PUT = do_DELETE = _go
+                  def log_message(self, *a):
+                      pass
+              class S(socketserver.ThreadingMixIn, http.server.HTTPServer):
+                  daemon_threads = True
+                  allow_reuse_address = True
+              S(("0.0.0.0", 8080), H).serve_forever()
+              PY
+              cat > /tmp/fetch.py <<'PY'
+              import os, sys, time, urllib.request
+              url, dest = sys.argv[1], sys.argv[2]
+              os.makedirs(os.path.dirname(dest), exist_ok=True)
+              if os.path.exists(dest) and os.path.getsize(dest) > 0:
+                  sys.exit(0)
+              for attempt in range(5):
+                  try:
+                      t = time.time()
+                      with urllib.request.urlopen(url, timeout=120) as r, open(dest + ".part", "wb") as f:
+                          while True:
+                              b = r.read(8 << 20)
+                              if not b:
+                                  break
+                              f.write(b)
+                      os.replace(dest + ".part", dest)
+                      print("[fetch] %s %.0f MB in %.0fs" % (os.path.basename(dest), os.path.getsize(dest) / 1e6, time.time() - t), flush=True)
+                      sys.exit(0)
+                  except Exception as e:
+                      print("[fetch] retry %d %s: %s" % (attempt + 1, url, e), flush=True)
+                      time.sleep(10)
+              sys.exit(1)
+              PY
+              python /tmp/proxy.py &
+              exec > >(tee -a /tmp/boot.log) 2>&1
+              echo "[boot] $(date -u) proxy on 8080; GPU:"
+              nvidia-smi || true
+              mkdir -p /tmp/app && cd /tmp/app
+              echo "[boot] downloading ComfyUI {{inputs.parameters.comfyRef}}"
+              python -c "import io,sys,tarfile,urllib.request as u; tarfile.open(fileobj=io.BytesIO(u.urlopen(sys.argv[1]).read())).extractall('.')" "https://codeload.github.com/comfyanonymous/ComfyUI/tar.gz/{{inputs.parameters.comfyRef}}"
+              mv ComfyUI-* ComfyUI && cd ComfyUI
+              grep -v -E '^(torch|torchvision|torchaudio)[[:space:]]*$' requirements.txt > /tmp/req.txt
+              echo "[boot] installing ComfyUI requirements (keeping the image's torch)"
+              pip install --no-cache-dir -r /tmp/req.txt
+              echo "[boot] installing ComfyUI-GGUF {{inputs.parameters.ggufRef}}"
+              cd custom_nodes
+              python -c "import io,sys,tarfile,urllib.request as u; tarfile.open(fileobj=io.BytesIO(u.urlopen(sys.argv[1]).read())).extractall('.')" "https://codeload.github.com/city96/ComfyUI-GGUF/tar.gz/{{inputs.parameters.ggufRef}}"
+              mv ComfyUI-GGUF-* ComfyUI-GGUF
+              pip install --no-cache-dir -r ComfyUI-GGUF/requirements.txt
+              cd ..
+              echo "[boot] downloading models"
+              HF=https://huggingface.co
+              python /tmp/fetch.py $HF/city96/FLUX.1-schnell-gguf/resolve/main/flux1-schnell-Q4_K_S.gguf models/unet/flux1-schnell-Q4_K_S.gguf &
+              python /tmp/fetch.py $HF/city96/t5-v1_1-xxl-encoder-gguf/resolve/main/t5-v1_1-xxl-encoder-Q5_K_M.gguf models/clip/t5-v1_1-xxl-encoder-Q5_K_M.gguf &
+              python /tmp/fetch.py $HF/comfyanonymous/flux_text_encoders/resolve/main/clip_l.safetensors models/clip/clip_l.safetensors &
+              python /tmp/fetch.py $HF/Comfy-Org/Lumina_Image_2.0_Repackaged/resolve/main/split_files/vae/ae.safetensors models/vae/ae.safetensors &
+              wait
+              ls -la models/unet models/clip models/vae
+              echo "[boot] $(date -u) starting ComfyUI"
+              python main.py --listen 127.0.0.1 --port 8188 --disable-auto-launch
+              echo "[boot] $(date -u) ComfyUI exited with $?; keeping container up so /v1/_boot stays readable"
+              sleep infinity
+          env:
+            - name: HOME
+              value: "/tmp"
+            - name: PYTHONUNBUFFERED
+              value: "1"
+            - name: PIP_DISABLE_PIP_VERSION_CHECK
+              value: "1"
+          ports:
+            - containerPort: 8080
+              protocol: TCP
