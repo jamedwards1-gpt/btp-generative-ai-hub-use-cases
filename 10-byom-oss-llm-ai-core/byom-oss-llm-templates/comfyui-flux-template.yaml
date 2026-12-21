@@ -9,7 +9,7 @@ metadata:
     executables.ai.sap.com/name: "comfyui-flux"
   labels:
     scenarios.ai.sap.com/id: "comfyui-flux"
-    ai.sap.com/version: "0.0.1"
+    ai.sap.com/version: "0.0.2"
 spec:
   inputs:
     parameters:
@@ -125,6 +125,7 @@ spec:
               grep -v -E '^(torch|torchvision|torchaudio)[[:space:]]*$' requirements.txt > /tmp/req.txt
               echo "[boot] installing ComfyUI requirements (keeping the image's torch)"
               pip install --no-cache-dir -r /tmp/req.txt
+              pip install --no-cache-dir "transformers>=4.50,<5"  # this ComfyUI release predates transformers 5
               echo "[boot] installing ComfyUI-GGUF {{inputs.parameters.ggufRef}}"
               cd custom_nodes
               python -c "import io,sys,tarfile,urllib.request as u; tarfile.open(fileobj=io.BytesIO(u.urlopen(sys.argv[1]).read())).extractall('.')" "https://codeload.github.com/city96/ComfyUI-GGUF/tar.gz/{{inputs.parameters.ggufRef}}"
@@ -132,12 +133,13 @@ spec:
               pip install --no-cache-dir -r ComfyUI-GGUF/requirements.txt
               cd ..
               echo "[boot] downloading models"
+              pids=""
               HF=https://huggingface.co
-              python /tmp/fetch.py $HF/city96/FLUX.1-schnell-gguf/resolve/main/flux1-schnell-Q4_K_S.gguf models/unet/flux1-schnell-Q4_K_S.gguf &
-              python /tmp/fetch.py $HF/city96/t5-v1_1-xxl-encoder-gguf/resolve/main/t5-v1_1-xxl-encoder-Q5_K_M.gguf models/clip/t5-v1_1-xxl-encoder-Q5_K_M.gguf &
-              python /tmp/fetch.py $HF/comfyanonymous/flux_text_encoders/resolve/main/clip_l.safetensors models/clip/clip_l.safetensors &
-              python /tmp/fetch.py $HF/Comfy-Org/Lumina_Image_2.0_Repackaged/resolve/main/split_files/vae/ae.safetensors models/vae/ae.safetensors &
-              wait
+              python /tmp/fetch.py $HF/city96/FLUX.1-schnell-gguf/resolve/main/flux1-schnell-Q4_K_S.gguf models/unet/flux1-schnell-Q4_K_S.gguf & pids="$pids $!"
+              python /tmp/fetch.py $HF/city96/t5-v1_1-xxl-encoder-gguf/resolve/main/t5-v1_1-xxl-encoder-Q5_K_M.gguf models/clip/t5-v1_1-xxl-encoder-Q5_K_M.gguf & pids="$pids $!"
+              python /tmp/fetch.py $HF/comfyanonymous/flux_text_encoders/resolve/main/clip_l.safetensors models/clip/clip_l.safetensors & pids="$pids $!"
+              python /tmp/fetch.py $HF/Comfy-Org/Lumina_Image_2.0_Repackaged/resolve/main/split_files/vae/ae.safetensors models/vae/ae.safetensors & pids="$pids $!"
+              wait $pids  # only the downloads: a bare wait also waits for the proxy and never returns
               ls -la models/unet models/clip models/vae
               echo "[boot] $(date -u) starting ComfyUI"
               python main.py --listen 127.0.0.1 --port 8188 --disable-auto-launch
